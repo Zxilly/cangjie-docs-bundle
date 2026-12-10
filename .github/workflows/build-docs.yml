@@ -65,6 +65,9 @@ jobs:
           if [ "$SKIP_EXISTING_RELEASES" = "true" ]; then
             args+=(--skip-existing-releases --github-repository "$GITHUB_REPOSITORY")
           fi
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ] || [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            args+=(--defer-unpublished-docs)
+          fi
           pnpm run build:versions "${args[@]}"
 
       - name: Publish releases
