@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 
 import { downloadDocsHtml } from "./download-runner.js";
-import { USER_AGENT } from "./http.js";
+import { HttpFetchError, USER_AGENT } from "./http.js";
 
 export const DEFAULT_VERSIONS_URL =
   "https://raw.githubusercontent.com/Zxilly/cangjie-version-manifest/master/versions.json";
@@ -37,6 +37,7 @@ type BuildVersionsOptions = {
   distDir: string;
   force: boolean;
   keepGoing: boolean;
+  deferUnpublishedDocs: boolean;
   skipExistingReleases: boolean;
   concurrency: number;
 };
@@ -192,6 +193,21 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       const archive = await buildVersionEntry(entry, args);
       console.log(`created ${archive}`);
     } catch (error) {
+      // The SDK manifest can precede publication of the exact HTML docs.
+      // Only defer the known unavailable entry point; don't downgrade other failures.
+      if (
+        args.deferUnpublishedDocs &&
+        args.version === "all" &&
+        entry.channel === "lts" &&
+        entry.version === "1.0.6" &&
+        error instanceof HttpFetchError &&
+        error.status === 404
+      ) {
+        console.warn(
+          `::warning title=Upstream docs entry point unavailable::Deferred lts/1.0.6: ${error.message}; no archive generated. The next scheduled build will retry.`,
+        );
+        continue;
+      }
       if (!args.keepGoing) {
         throw error;
       }
@@ -219,6 +235,7 @@ function parseArgs(argv: string[]): BuildVersionsOptions {
     distDir: "dist",
     force: false,
     keepGoing: false,
+    deferUnpublishedDocs: false,
     skipExistingReleases: false,
     concurrency: 16,
   };
@@ -267,6 +284,9 @@ function parseArgs(argv: string[]): BuildVersionsOptions {
         break;
       case "--keep-going":
         args.keepGoing = true;
+        break;
+      case "--defer-unpublished-docs":
+        args.deferUnpublishedDocs = true;
         break;
       case "--skip-existing-releases":
         args.skipExistingReleases = true;

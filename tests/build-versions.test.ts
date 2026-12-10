@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import {
   fetchVersionsJson,
@@ -160,6 +160,72 @@ describe("versions manifest", () => {
       } else {
         process.env.GITHUB_REPOSITORY = originalRepository;
       }
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("known unavailable upstream docs", () => {
+  test("archives the exact docs when the entry point starts responding", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "cj-docs-recovered-"));
+    const manifest = path.join(dir, "versions.json");
+    const dist = path.join(dir, "dist");
+    const fetcher = vi.fn(async (url: string) =>
+      url === "https://docs.cangjie-lang.cn/docs/1.0.6/"
+        ? new Response("<html><title>Cangjie 1.0.6</title></html>", {
+            headers: { "Content-Type": "text/html" },
+          })
+        : new Response(null, { status: 404 }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      await writeFile(manifest, JSON.stringify({ channels: { lts: { versions: { "1.0.6": {} } } } }));
+      const args = [
+        "--versions-json", manifest, "--version", "all", "--keep-going",
+        "--build-root", path.join(dir, "build"), "--dist-dir", dist, "--defer-unpublished-docs",
+      ];
+      await expect(main(args)).resolves.toBe(0);
+      expect(fetcher).toHaveBeenCalledWith(
+        "https://docs.cangjie-lang.cn/docs/1.0.6/",
+        expect.anything(),
+      );
+      await expect(readdir(dist)).resolves.toEqual(["cangjie-docs-html-1.0.6.tar.gz"]);
+    } finally {
+      vi.unstubAllGlobals();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    { version: "1.0.6", status: 404, all: true, allow: true, exit: 0 },
+    { version: "1.0.6", status: 404, all: false, allow: true, exit: 1 },
+    { version: "1.0.6", status: 404, all: true, allow: false, exit: 1 },
+    { version: "1.0.6", status: 403, all: true, allow: true, exit: 1 },
+    { version: "1.0.5", status: 404, all: true, allow: true, exit: 1 },
+  ])("version $version HTTP $status all=$all defer=$allow exits $exit", async (scenario) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "cj-docs-unavailable-"));
+    const manifest = path.join(dir, "versions.json");
+    const dist = path.join(dir, "dist");
+    const fetcher = vi.fn(async () => new Response(null, { status: scenario.status }));
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      await writeFile(
+        manifest,
+        JSON.stringify({ channels: { lts: { versions: { [scenario.version]: {} } } } }),
+      );
+      await expect(main([
+        "--versions-json", manifest, "--keep-going",
+        "--version", scenario.all ? "all" : scenario.version,
+        "--build-root", path.join(dir, "build"), "--dist-dir", dist,
+        ...(scenario.allow ? ["--defer-unpublished-docs"] : []),
+      ])).resolves.toBe(scenario.exit);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(warning).toHaveBeenCalledTimes(scenario.exit === 0 ? 1 : 0);
+      await expect(readdir(dist)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      vi.unstubAllGlobals();
+      warning.mockRestore();
       await rm(dir, { recursive: true, force: true });
     }
   });
